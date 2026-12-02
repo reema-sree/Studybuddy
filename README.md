@@ -1,6 +1,8 @@
-# Study Buddy
+# StudyBuddy
 
-Study Buddy is a collaborative study-room app built with FastAPI, Socket.IO, SQLite, and vanilla HTML/CSS/JavaScript. Students can sign in, create or join small study rooms, use video/audio, share notes and files, track focus stats, and ask AI study questions when Gemini is configured.
+StudyBuddy is an in-progress collaborative learning platform. The existing app provides the first building blocks: email/password accounts, small study rooms, chat, WebRTC signaling, study notes, focus stats, and optional Gemini-powered study help.
+
+The project is being rebuilt in phases around the supplied Minecraft-inspired visual direction. Features described in future phases are not complete yet; see [DEVELOPMENT_PROGRESS.md](DEVELOPMENT_PROGRESS.md) for current status.
 
 ## Features
 
@@ -24,13 +26,14 @@ Study Buddy is a collaborative study-room app built with FastAPI, Socket.IO, SQL
 
 ## Local Setup
 
-Use the project virtual environment at `.venv`. The duplicate `.venv-1` folder is not the canonical environment and may be missing dependencies.
+Create an isolated Python environment and install the project dependencies:
 
 ```powershell
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Create a `.env` file for local secrets. Common variables:
+Copy `.env.example` to `.env` and add credentials only for the services you want to enable:
 
 ```env
 GEMINI_KEY=your_gemini_key
@@ -62,14 +65,15 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
 ## Verification
 
 ```powershell
-.\.venv\Scripts\python.exe -m py_compile main.py main_mysql.py check.py check_frontend.py
+.\.venv\Scripts\python.exe -m py_compile main.py main_mysql.py check.py check_frontend.py check_matchmaking.py
 node --check static\js\app.js
+.\.venv\Scripts\python.exe -m unittest -v check_matchmaking
 .\.venv\Scripts\python.exe check.py
 .\.venv\Scripts\python.exe check_frontend.py
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-The plain `python` command on this machine may point outside the project venv and miss dependencies such as `bcrypt`. Prefer `.\.venv\Scripts\python.exe`.
+Prefer `.\.venv\Scripts\python.exe` so commands use the project's isolated dependencies.
 
 ## Project Structure
 
@@ -80,6 +84,10 @@ The plain `python` command on this machine may point outside the project venv an
 |-- requirements.txt        # Python dependencies
 |-- check.py                # Backend verification script
 |-- check_frontend.py       # Frontend/source verification script
+|-- check_matchmaking.py    # Auth, matching, room-capacity, and socket regression checks
+|-- DEVELOPMENT_PROGRESS.md # Phase status and verification notes
+|-- ARCHITECTURE.md         # Current and target architecture
+|-- .env.example            # Service configuration template
 |-- templates/
 |   |-- home.html
 |   |-- login.html
@@ -99,11 +107,14 @@ HTTP routes include:
 - `POST /auth/register`
 - `POST /auth/login`
 - `POST /auth/verify-email`
+- `GET /auth/profile`
+- `POST /auth/save-profile`
 - `POST /auth/forgot-password`
 - `POST /auth/reset-password`
 - `POST /room/create`
 - `POST /room/join`
 - `POST /match/join-queue`
+- `POST /match/flexible-consent`
 - `POST /match/leave-queue`
 - `GET /chat/{room_code}`
 - `GET /room/{room_code}/info`

@@ -15,10 +15,13 @@ assert is_expired(future) == False, "FAIL: future should not be expired"
 assert is_expired("")     == True,  "FAIL: empty should be expired"
 results.append("  [PASS] is_expired() works correctly")
 
-# 2. Email config - password spaces stripped
-assert email_configured() == True, "FAIL: email not configured"
-assert " " not in gmail_password, "FAIL: spaces still in app password"
-results.append(f"  [PASS] Email configured  user={gmail_user}  pwd_len={len(gmail_password)}")
+# 2. Email provider configuration is optional for local development.
+if gmail_user and gmail_password:
+    assert " " not in gmail_password, "FAIL: spaces still in app password"
+if email_configured():
+    results.append("  [PASS] Email provider configuration detected")
+else:
+    results.append("  [SKIP] Email delivery is not configured")
 
 # 3. STARTTLS on for port 587
 assert smtp_starttls == True, "FAIL: STARTTLS should be enabled for port 587"

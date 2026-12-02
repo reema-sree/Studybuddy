@@ -17,7 +17,7 @@ import bcrypt
 _match_lock = asyncio.Lock()
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Header, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import socketio
@@ -101,7 +101,7 @@ turn_password = env_value("TURN_PASSWORD", "TURN_CREDENTIAL")
 
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    cors_allowed_origins="*",
+    cors_allowed_origins=None,
     max_http_buffer_size=20_000_000,
     logger=False,
     engineio_logger=False,
@@ -261,10 +261,15 @@ def init_db():
             reset_expires       TEXT,
             stats               TEXT DEFAULT '{}',
             notes               TEXT DEFAULT '[]',
+            profile             TEXT DEFAULT '{}',
             created_at          TEXT,
             last_login          TEXT
         )
     """)
+
+    user_columns = {row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()}
+    if "profile" not in user_columns:
+        cur.execute("ALTER TABLE users ADD COLUMN profile TEXT DEFAULT '{}'")
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS rooms (
@@ -284,9 +289,28 @@ def init_db():
             user_name TEXT,
             user_email TEXT,
             subject TEXT,
-            joined_at TEXT
+            joined_at TEXT,
+            education_category TEXT,
+            academic_level TEXT,
+            understanding_level TEXT,
+            other_levels_choice INTEGER
         )
     """)
+
+    queue_columns = {row["name"] for row in cur.execute("PRAGMA table_info(waiting_queue)").fetchall()}
+    for column, definition in (
+        ("education_category", "TEXT"),
+        ("academic_level", "TEXT"),
+        ("understanding_level", "TEXT"),
+        ("other_levels_choice", "INTEGER"),
+    ):
+        if column not in queue_columns:
+            cur.execute(f"ALTER TABLE waiting_queue ADD COLUMN {column} {definition}")
+    # Discard pre-profile queue entries that lack compatibility metadata.
+    cur.execute(
+        """DELETE FROM waiting_queue WHERE education_category IS NULL
+           OR academic_level IS NULL OR understanding_level IS NULL"""
+    )
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS match_results (
@@ -379,53 +403,68 @@ async def disconnect(sid):
 
 @sio.event
 async def join_room_signal(sid, data):
+    data = data or {}
     room_code = (data.get("room_code") or "").upper().strip()
-    user_name = (data.get("user_name") or "Student").strip()
     user_email = (data.get("user_email") or "").lower().strip()
+    auth_token = (data.get("auth_token") or "").strip()
 
-    if not room_code or not user_email:
-        return
+    if not room_code or not user_email or not auth_token:
+        return False
+
+    user = authenticated_room_member(user_email, auth_token, room_code)
+    if not user:
+        return False
 
     await sio.enter_room(sid, room_code)
 
     room_connections.setdefault(room_code, {})
-    room_connections[room_code][user_email] = {"sid": sid, "name": user_name}
+    room_connections[room_code][user_email] = {"sid": sid, "name": user["name"]}
     sid_index[sid] = (room_code, user_email)
 
     await emit_room_users(room_code)
+    return True
 
 
 @sio.event
 async def leave_room_signal(sid, data):
-    room_code = (data.get("room_code") or "").upper().strip()
-    user_email = (data.get("user_email") or "").lower().strip()
+    session = sid_index.get(sid)
+    if not session:
+        return False
 
-    if room_code:
-        await sio.leave_room(sid, room_code)
+    room_code, user_email = session
 
-    if room_code in room_connections and user_email in room_connections[room_code]:
+    await sio.leave_room(sid, room_code)
+
+    if room_code in room_connections and room_connections[room_code].get(user_email, {}).get("sid") == sid:
         del room_connections[room_code][user_email]
 
     sid_index.pop(sid, None)
     await emit_room_users(room_code)
     await sio.emit("user-left", {"email": user_email}, room=room_code)
+    return True
 
 
 @sio.event
 async def webrtc_offer(sid, data):
+    data = data or {}
     room_code = (data.get("room_code") or "").upper().strip()
     target = (data.get("target") or "").lower().strip()
+    session = sid_index.get(sid)
+    if not session or session[0] != room_code:
+        return
+    sender_email = session[1]
+    sender = room_connections.get(room_code, {}).get(sender_email)
 
     target_info = room_connections.get(room_code, {}).get(target)
-    if not target_info:
+    if not target_info or not sender or sender.get("sid") != sid:
         return
 
     await sio.emit(
         "webrtc_offer",
         {
             "offer": data.get("offer"),
-            "from_name": data.get("from_name"),
-            "from_email": data.get("from_email"),
+            "from_name": sender["name"],
+            "from_email": sender_email,
         },
         to=target_info["sid"],
     )
@@ -433,19 +472,25 @@ async def webrtc_offer(sid, data):
 
 @sio.event
 async def webrtc_answer(sid, data):
+    data = data or {}
     room_code = (data.get("room_code") or "").upper().strip()
     target = (data.get("target") or "").lower().strip()
+    session = sid_index.get(sid)
+    if not session or session[0] != room_code:
+        return
+    sender_email = session[1]
+    sender = room_connections.get(room_code, {}).get(sender_email)
 
     target_info = room_connections.get(room_code, {}).get(target)
-    if not target_info:
+    if not target_info or not sender or sender.get("sid") != sid:
         return
 
     await sio.emit(
         "webrtc_answer",
         {
             "answer": data.get("answer"),
-            "from_name": data.get("from_name"),
-            "from_email": data.get("from_email"),
+            "from_name": sender["name"],
+            "from_email": sender_email,
         },
         to=target_info["sid"],
     )
@@ -453,19 +498,25 @@ async def webrtc_answer(sid, data):
 
 @sio.event
 async def webrtc_ice_candidate(sid, data):
+    data = data or {}
     room_code = (data.get("room_code") or "").upper().strip()
     target = (data.get("target") or "").lower().strip()
+    session = sid_index.get(sid)
+    if not session or session[0] != room_code:
+        return
+    sender_email = session[1]
+    sender = room_connections.get(room_code, {}).get(sender_email)
 
     target_info = room_connections.get(room_code, {}).get(target)
-    if not target_info:
+    if not target_info or not sender or sender.get("sid") != sid:
         return
 
     await sio.emit(
         "webrtc_ice_candidate",
         {
             "candidate": data.get("candidate"),
-            "from_name": data.get("from_name"),
-            "from_email": data.get("from_email"),
+            "from_name": sender["name"],
+            "from_email": sender_email,
         },
         to=target_info["sid"],
     )
@@ -512,17 +563,26 @@ def save_uploaded_file(base64_data: str, filename: str) -> str:
 
 @sio.event
 async def chat_message_socket(sid, data):
+    data = data or {}
     room_code = (data.get("room_code") or "").upper().strip()
-    if not room_code:
+    session = sid_index.get(sid)
+    if not room_code or not session or session[0] != room_code:
         return
 
-    msg_type  = data.get("type") or "message"
-    file_name = data.get("file_name") or ""
-    text      = data.get("text") or ""
+    user_email = session[1]
+    member = room_connections.get(room_code, {}).get(user_email)
+    if not member or member.get("sid") != sid:
+        return
+
+    msg_type = data.get("type") or "message"
+    if msg_type not in {"message", "note", "file"}:
+        return
+    file_name = str(data.get("file_name") or "")[:160]
+    text = data.get("text") or ""
 
     # The full message is broadcast to live room members
     broadcast_msg = {
-        "user":      data.get("user_name") or "Student",
+        "user":      member["name"],
         "text":      text,
         "type":      msg_type,
         "fileName":  file_name,
@@ -621,6 +681,24 @@ def check_auth(cur, email: str, auth_token: str):
     if not user or user["auth_token"] != auth_token:
         return None
     return user
+
+
+def authenticated_room_member(email: str, auth_token: str, room_code: str):
+    """Return the verified account row only when it belongs to an active room."""
+    conn = connect_db()
+    try:
+        cur = conn.cursor()
+        user = check_auth(cur, email, auth_token)
+        if not user or not user["email_verified"]:
+            return None
+        cur.execute("SELECT members FROM rooms WHERE code = ? AND active = 1", (room_code,))
+        room = cur.fetchone()
+        if not room:
+            return None
+        members = json.loads(room["members"] or "[]")
+        return user if any(member.get("email", "").lower() == email.lower() for member in members) else None
+    finally:
+        conn.close()
 
 
 @app.post("/auth/register")
@@ -729,7 +807,8 @@ async def auth_login(request: Request):
         return {
             "success": True,
             "user": {"name": user["name"], "email": email,
-                     "verified": is_verified(email), "auth_token": auth_token},
+                     "verified": is_verified(email), "auth_token": auth_token,
+                     "profile": json.loads(user["profile"] or "{}")},
             "stats": json.loads(user["stats"] or "{}"),
             "notes": json.loads(user["notes"] or "[]")
         }
@@ -771,7 +850,8 @@ async def verify_email_code(request: Request):
         return {
             "success": True,
             "user": {"name": user["name"], "email": email,
-                     "verified": is_verified(email), "auth_token": auth_token},
+                     "verified": is_verified(email), "auth_token": auth_token,
+                     "profile": json.loads(user["profile"] or "{}")},
             "stats": json.loads(user["stats"] or "{}"),
             "notes": json.loads(user["notes"] or "[]")
         }
@@ -916,10 +996,88 @@ async def get_profile(email: str, auth_token: str):
         return {
             "success": True,
             "name": user["name"],
+            "profile": json.loads(user["profile"] or "{}"),
             "stats": json.loads(user["stats"] or "{}"),
             "notes": json.loads(user["notes"] or "[]")
         }
     except Exception as exc:
+        return {"success": False, "error": str(exc)}
+    finally:
+        conn.close()
+
+
+@app.post("/auth/save-profile")
+async def save_profile(request: Request):
+    data = await request.json()
+    email = (data.get("email") or "").lower().strip()
+    auth_token = (data.get("auth_token") or "").strip()
+    profile = data.get("profile") or {}
+
+    categories = {"school", "undergraduate", "postgraduate", "competitive_exam", "independent"}
+    levels = {"beginner", "intermediate", "advanced"}
+    languages = {"English", "Hindi", "Kannada", "Tamil", "Telugu", "Other"}
+    subjects = {
+        "Mathematics", "Physics", "Chemistry", "Biology", "Computer Science",
+        "Python Programming", "JavaScript", "Machine Learning", "Data Science",
+        "Web Development", "English Literature", "History", "Psychology",
+        "Economics", "Business Studies", "Accounting", "Law", "Medicine",
+        "Engineering", "Other",
+    }
+
+    if not email or not auth_token:
+        return {"success": False, "error": "Sign in again before saving your profile."}
+    if not isinstance(profile, dict):
+        return {"success": False, "error": "Profile details are invalid."}
+
+    category = str(profile.get("education_category") or "").strip()
+    academic_level = str(profile.get("academic_level") or "").strip()[:80]
+    course = str(profile.get("course_or_exam") or "").strip()[:120]
+    language = str(profile.get("preferred_language") or "English").strip()
+    goals = str(profile.get("learning_goals") or "").strip()[:500]
+    selected = profile.get("subjects")
+    understanding = profile.get("understanding_levels") or {}
+    preferences = profile.get("match_preferences") or {}
+
+    if category not in categories or not academic_level:
+        return {"success": False, "error": "Choose an education category and academic level."}
+    if language not in languages:
+        return {"success": False, "error": "Choose a supported preferred language."}
+    if not isinstance(selected, list) or not selected or len(selected) > 20:
+        return {"success": False, "error": "Choose at least one subject of interest."}
+    selected = list(dict.fromkeys(str(subject) for subject in selected))
+    if any(subject not in subjects for subject in selected):
+        return {"success": False, "error": "One or more selected subjects are not supported."}
+    if not isinstance(understanding, dict) or any(understanding.get(subject) not in levels for subject in selected):
+        return {"success": False, "error": "Choose an understanding level for each subject."}
+    if not isinstance(preferences, dict):
+        return {"success": False, "error": "Matchmaking preferences are invalid."}
+
+    saved_profile = {
+        "education_category": category,
+        "academic_level": academic_level,
+        "course_or_exam": course,
+        "subjects": selected,
+        "understanding_levels": {subject: understanding[subject] for subject in selected},
+        "preferred_language": language,
+        "learning_goals": goals,
+        "match_preferences": {
+            "prefer_same_level": bool(preferences.get("prefer_same_level", True)),
+            "allow_other_levels": bool(preferences.get("allow_other_levels", False)),
+            "allow_other_subjects": bool(preferences.get("allow_other_subjects", False)),
+        },
+        "complete": True,
+    }
+
+    conn = connect_db()
+    cur = conn.cursor()
+    try:
+        if not check_auth(cur, email, auth_token):
+            return {"success": False, "error": "Your session expired. Sign in again."}
+        cur.execute("UPDATE users SET profile = ? WHERE email = ?", (json.dumps(saved_profile), email))
+        conn.commit()
+        return {"success": True, "profile": saved_profile}
+    except Exception as exc:
+        conn.rollback()
         return {"success": False, "error": str(exc)}
     finally:
         conn.close()
@@ -1105,7 +1263,14 @@ async def verify_student(request: Request):
 @app.post("/match/join-queue")
 async def join_queue(request: Request):
     data = await request.json()
-    user_name, user_email, subject = clean_user(data)
+    user_email = (data.get("user_email") or data.get("email") or "").strip().lower()
+    auth_token = (data.get("auth_token") or "").strip()
+    subject = (data.get("subject") or "").strip()
+
+    if not user_email or not auth_token:
+        return {"success": False, "error": "Sign in again before joining matchmaking."}
+    if not subject or len(subject) > 80:
+        return {"success": False, "error": "Choose a valid subject."}
 
     async with _match_lock:
         conn = connect_db()
@@ -1113,6 +1278,24 @@ async def join_queue(request: Request):
         cur = conn.cursor()
 
         try:
+            # Serialize queue updates across server workers as well as this process.
+            cur.execute("BEGIN IMMEDIATE")
+            user = check_auth(cur, user_email, auth_token)
+            if not user or not user["email_verified"]:
+                conn.rollback()
+                return {"success": False, "error": "Your session expired. Sign in again."}
+            user_name = user["name"]
+            profile = json.loads(user["profile"] or "{}")
+            if not profile.get("complete") or subject not in (profile.get("subjects") or []):
+                conn.rollback()
+                return {"success": False, "error": "Add this subject to your completed study profile first."}
+            category = profile.get("education_category") or ""
+            academic_level = (profile.get("academic_level") or "").strip().casefold()
+            understanding = (profile.get("understanding_levels") or {}).get(subject, "beginner")
+            if not category or not academic_level or understanding not in {"beginner", "intermediate", "advanced"}:
+                conn.rollback()
+                return {"success": False, "error": "Complete your academic level and understanding level before matching."}
+
             # Check if this user already has a pending match result
             cur.execute("SELECT * FROM match_results WHERE user_email = ?", (user_email,))
             existing = cur.fetchone()
@@ -1128,153 +1311,119 @@ async def join_queue(request: Request):
                     "members": json.loads(existing["members"] or "[]"),
                 }
 
-            # Re-insert user into queue to refresh their timestamp
-            cur.execute("DELETE FROM waiting_queue WHERE user_email = ?", (user_email,))
-            cur.execute(
-                """
-                INSERT INTO waiting_queue (user_name, user_email, subject, joined_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (user_name, user_email, subject, datetime.now().isoformat()),
-            )
+            # Refresh queue metadata without clearing a consent choice on every poll.
+            cur.execute("SELECT id FROM waiting_queue WHERE user_email = ?", (user_email,))
+            queue_row = cur.fetchone()
+            if queue_row:
+                cur.execute(
+                    """SELECT subject, education_category, academic_level, understanding_level
+                       FROM waiting_queue WHERE user_email = ?""",
+                    (user_email,),
+                )
+                previous = cur.fetchone()
+                consent_reset = any((previous[key] or "") != value for key, value in (
+                    ("subject", subject), ("education_category", category),
+                    ("academic_level", academic_level), ("understanding_level", understanding),
+                ))
+                cur.execute(
+                    """UPDATE waiting_queue SET user_name = ?, subject = ?, education_category = ?,
+                       academic_level = ?, understanding_level = ?,
+                       other_levels_choice = CASE WHEN ? THEN NULL ELSE other_levels_choice END
+                       WHERE user_email = ?""",
+                    (user_name, subject, category, academic_level, understanding, int(consent_reset), user_email),
+                )
+            else:
+                cur.execute(
+                    """INSERT INTO waiting_queue
+                       (user_name, user_email, subject, joined_at, education_category,
+                        academic_level, understanding_level, other_levels_choice)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)""",
+                    (user_name, user_email, subject, datetime.now().isoformat(), category, academic_level, understanding),
+                )
 
-            # --- Try same-subject match first ---
+            # Prefer exact academic and understanding compatibility before considering consented flexibility.
             cur.execute(
                 """
-                SELECT user_name, user_email, subject
+                SELECT user_name, user_email, subject, education_category, academic_level, understanding_level
                 FROM waiting_queue
-                WHERE subject = ?
-                ORDER BY joined_at ASC
+                WHERE subject = ? AND education_category = ? AND academic_level = ?
+                  AND understanding_level = ?
                 """,
-                (subject,),
+                (subject, category, academic_level, understanding),
             )
-            waiting = cur.fetchall()
+            same_level = cur.fetchall()
+            group = None
+            current_row = next(row for row in same_level if row["user_email"] == user_email)
+            same_level_others = [row for row in same_level if row["user_email"] != user_email]
+            if len(same_level) >= 2:
+                group = [current_row, *random.sample(same_level_others, min(2, len(same_level_others)))]
+            else:
+                cur.execute(
+                    """
+                    SELECT user_name, user_email, subject, education_category, academic_level, understanding_level
+                    FROM waiting_queue
+                    WHERE subject = ? AND education_category = ? AND academic_level = ?
+                      AND understanding_level != ? AND other_levels_choice = 1
+                    """,
+                    (subject, category, academic_level, understanding),
+                )
+                flexible = cur.fetchall()
+                cur.execute("SELECT other_levels_choice FROM waiting_queue WHERE user_email = ?", (user_email,))
+                my_choice = cur.fetchone()["other_levels_choice"]
+                if my_choice == 1 and flexible:
+                    eligible_others = [*same_level_others, *flexible]
+                    group = [current_row, *random.sample(eligible_others, min(2, len(eligible_others)))]
 
-            if len(waiting) >= 2:
-                group = waiting[:3] if len(waiting) >= 3 else waiting[:2]
+            if group:
                 members = [
-                    {"name": r["user_name"], "email": r["user_email"], "subject": r["subject"]}
-                    for r in group
+                    {"name": row["user_name"], "email": row["user_email"], "subject": row["subject"],
+                     "understanding_level": row["understanding_level"]}
+                    for row in group
                 ]
                 room_code = create_unique_room(cur)
                 cur.execute(
-                    """
-                    INSERT INTO rooms (code, host, subject, members, messages, created_at, active)
-                    VALUES (?, ?, ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        room_code, members[0]["name"], subject,
-                        json.dumps(members), json.dumps([]),
-                        datetime.now().isoformat(),
-                    ),
+                    """INSERT INTO rooms (code, host, subject, members, messages, created_at, active)
+                       VALUES (?, ?, ?, ?, ?, ?, 1)""",
+                    (room_code, members[0]["name"], subject, json.dumps(members), json.dumps([]), datetime.now().isoformat()),
                 )
                 for member in members:
                     cur.execute("DELETE FROM waiting_queue WHERE user_email = ?", (member["email"],))
                     cur.execute(
-                        """
-                        INSERT OR REPLACE INTO match_results
-                        (user_email, room_code, subject, members, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (
-                            member["email"], room_code, subject,
-                            json.dumps(members), datetime.now().isoformat(),
-                        ),
+                        """INSERT OR REPLACE INTO match_results
+                           (user_email, room_code, subject, members, created_at) VALUES (?, ?, ?, ?, ?)""",
+                        (member["email"], room_code, subject, json.dumps(members), datetime.now().isoformat()),
                     )
-
-                # FIX: fetch current user's match result BEFORE deleting it so we can return it
-                cur.execute("SELECT * FROM match_results WHERE user_email = ?", (user_email,))
-                my_result = cur.fetchone()
+                my_result = next((row for row in members if row["email"] == user_email), None)
                 cur.execute("DELETE FROM match_results WHERE user_email = ?", (user_email,))
                 conn.commit()
-
                 return {
-                    "success": True,
-                    "matched": True,
-                    "cross_subject": False,
-                    "room_code": my_result["room_code"] if my_result else room_code,
-                    "subject": subject,
-                    "members": members,
+                    "success": True, "matched": True, "flexible_level_match": len({m["understanding_level"] for m in members}) > 1,
+                    "room_code": room_code, "subject": subject, "members": members,
                 }
 
-            # Cross-subject fallback — if no same-subject partner,
-            # look for ANY student waiting in the queue
             cur.execute(
-                """
-                SELECT user_name, user_email, subject
-                FROM waiting_queue
-                WHERE user_email != ?
-                ORDER BY joined_at ASC
-                LIMIT 1
-                """,
-                (user_email,),
+                """SELECT other_levels_choice FROM waiting_queue
+                   WHERE subject = ? AND education_category = ? AND academic_level = ?
+                     AND understanding_level != ? LIMIT 1""",
+                (subject, category, academic_level, understanding),
             )
-            any_partner = cur.fetchone()
-
-            if any_partner:
-                partner_subject = any_partner["subject"]
-                members = [
-                    {"name": user_name, "email": user_email, "subject": subject},
-                    {
-                        "name": any_partner["user_name"],
-                        "email": any_partner["user_email"],
-                        "subject": partner_subject,
-                    },
-                ]
-                room_code = create_unique_room(cur)
-                room_subject = f"{subject} / {partner_subject}"
-                cur.execute(
-                    """
-                    INSERT INTO rooms (code, host, subject, members, messages, created_at, active)
-                    VALUES (?, ?, ?, ?, ?, ?, 1)
-                    """,
-                    (
-                        room_code, user_name, room_subject,
-                        json.dumps(members), json.dumps([]),
-                        datetime.now().isoformat(),
-                    ),
-                )
-                for member in members:
-                    cur.execute("DELETE FROM waiting_queue WHERE user_email = ?", (member["email"],))
-                    cur.execute(
-                        """
-                        INSERT OR REPLACE INTO match_results
-                        (user_email, room_code, subject, members, created_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (
-                            member["email"], room_code, room_subject,
-                            json.dumps(members), datetime.now().isoformat(),
-                        ),
-                    )
-
-                # FIX: fetch current user's match result BEFORE deleting it
-                cur.execute("SELECT * FROM match_results WHERE user_email = ?", (user_email,))
-                my_result = cur.fetchone()
-                cur.execute("DELETE FROM match_results WHERE user_email = ?", (user_email,))
-                conn.commit()
-
-                return {
-                    "success": True,
-                    "matched": True,
-                    "cross_subject": True,
-                    "partner_subject": partner_subject,
-                    "room_code": my_result["room_code"] if my_result else room_code,
-                    "subject": room_subject,
-                    "members": members,
-                }
-
-            # FIX: use total queue count (not just same-subject) for accurate waiting message
+            has_other_levels = cur.fetchone() is not None
+            cur.execute("SELECT other_levels_choice FROM waiting_queue WHERE user_email = ?", (user_email,))
+            my_choice = cur.fetchone()["other_levels_choice"]
             cur.execute("SELECT COUNT(*) AS total FROM waiting_queue")
             total_waiting = cur.fetchone()["total"]
-
+            cur.execute(
+                "SELECT COUNT(*) AS count FROM waiting_queue WHERE subject = ? AND education_category = ? AND academic_level = ? AND understanding_level = ?",
+                (subject, category, academic_level, understanding),
+            )
+            exact_count = cur.fetchone()["count"]
             conn.commit()
-            return {
-                "success": True,
-                "matched": False,
-                "waiting": len(waiting),
-                "message": f"Waiting for a {subject} partner... ({total_waiting} total in queue)",
-            }
+            if has_other_levels and my_choice is None:
+                return {"success": True, "matched": False, "needs_flexible_consent": True,
+                        "message": "We found students at other understanding levels in your subject. Would you like to study together?"}
+            message = ("Waiting for other students to accept a flexible-level match..." if my_choice == 1 and has_other_levels
+                       else f"Waiting for a {subject} partner at your level... ({exact_count} compatible in queue; {total_waiting} total)")
+            return {"success": True, "matched": False, "message": message}
         except Exception as exc:
             conn.rollback()
             return {"success": False, "error": str(exc)}
@@ -1282,18 +1431,49 @@ async def join_queue(request: Request):
             conn.close()
 
 
+@app.post("/match/flexible-consent")
+async def flexible_match_consent(request: Request):
+    data = await request.json()
+    email = (data.get("user_email") or "").strip().lower()
+    token = (data.get("auth_token") or "").strip()
+    consent = data.get("consent")
+    if not email or not token or not isinstance(consent, bool):
+        return {"success": False, "error": "A signed-in session and a Yes/No choice are required."}
+    conn = connect_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if not check_auth(conn.cursor(), email, token):
+            conn.rollback()
+            return {"success": False, "error": "Your session expired. Sign in again."}
+        cursor = conn.execute("UPDATE waiting_queue SET other_levels_choice = ? WHERE user_email = ?", (1 if consent else 0, email))
+        if cursor.rowcount != 1:
+            conn.rollback()
+            return {"success": False, "error": "Your matchmaking search has ended. Start it again to choose."}
+        conn.commit()
+        return {"success": True, "consent": consent}
+    finally:
+        conn.close()
+
+
 @app.post("/match/leave-queue")
 async def leave_queue(request: Request):
     data = await request.json()
     user_email = (data.get("user_email") or "").lower().strip()
+    auth_token = (data.get("auth_token") or "").strip()
+
+    if not user_email or not auth_token:
+        return {"success": False, "error": "Sign in again before leaving matchmaking."}
 
     conn = connect_db()
     cur = conn.cursor()
-    cur.execute("DELETE FROM waiting_queue WHERE user_email = ?", (user_email,))
-    conn.commit()
-    conn.close()
-
-    return {"success": True}
+    try:
+        if not check_auth(cur, user_email, auth_token):
+            return {"success": False, "error": "Your session expired. Sign in again."}
+        cur.execute("DELETE FROM waiting_queue WHERE user_email = ?", (user_email,))
+        conn.commit()
+        return {"success": True}
+    finally:
+        conn.close()
 
 
 @app.get("/match/queue-count")
@@ -1309,12 +1489,22 @@ async def queue_count():
 @app.post("/room/create")
 async def create_room(request: Request):
     data = await request.json()
-    user_name, user_email, subject = clean_user(data)
+    user_email = (data.get("user_email") or data.get("email") or "").strip().lower()
+    auth_token = (data.get("auth_token") or "").strip()
+    if not user_email or not auth_token:
+        return {"success": False, "error": "Sign in before creating a room."}
 
     conn = connect_db()
     cur = conn.cursor()
 
     try:
+        cur.execute("BEGIN IMMEDIATE")
+        user = check_auth(cur, user_email, auth_token)
+        if not user or not user["email_verified"]:
+            conn.rollback()
+            return {"success": False, "error": "Your session expired. Sign in again."}
+        user_name = user["name"]
+        subject = "Private Study"
         room_code = create_unique_room(cur)
         members = [{"name": user_name, "email": user_email, "subject": subject}]
 
@@ -1342,13 +1532,25 @@ async def create_room(request: Request):
 @app.post("/room/join")
 async def join_room(request: Request):
     data = await request.json()
-    user_name, user_email, subject = clean_user(data)
+    user_email = (data.get("user_email") or data.get("email") or "").strip().lower()
+    auth_token = (data.get("auth_token") or "").strip()
     room_code = (data.get("room_code") or "").upper().strip()
+    if not user_email or not auth_token:
+        return {"success": False, "error": "Sign in before joining a room."}
+    if not room_code or not room_code.isalnum() or len(room_code) != 6:
+        return {"success": False, "error": "Enter a valid six-character room code."}
 
     conn = connect_db()
     cur = conn.cursor()
 
     try:
+        cur.execute("BEGIN IMMEDIATE")
+        user = check_auth(cur, user_email, auth_token)
+        if not user or not user["email_verified"]:
+            conn.rollback()
+            return {"success": False, "error": "Your session expired. Sign in again."}
+        user_name = user["name"]
+        subject = "Private Study"
         cur.execute("SELECT * FROM rooms WHERE code = ? AND active = 1", (room_code,))
         room = cur.fetchone()
 
@@ -1357,7 +1559,7 @@ async def join_room(request: Request):
 
         members = json.loads(room["members"] or "[]")
 
-        if any(member.get("email") == user_email for member in members):
+        if any(member.get("email", "").lower() == user_email for member in members):
             return {"success": True, "room_code": room_code}
 
         if len(members) >= 3:
@@ -1376,7 +1578,16 @@ async def join_room(request: Request):
 
 
 @app.get("/room/{room_code}/info")
-async def get_room_info(room_code: str):
+async def get_room_info(
+    room_code: str,
+    authorization: str = Header(default=""),
+    x_user_email: str = Header(default=""),
+):
+    user_email = x_user_email.lower().strip()
+    auth_token = authorization.removeprefix("Bearer ").strip()
+    if not authenticated_room_member(user_email, auth_token, room_code.upper()):
+        return {"success": False, "error": "Room access denied."}
+
     conn = connect_db()
     cur = conn.cursor()
     cur.execute("SELECT * FROM rooms WHERE code = ? AND active = 1", (room_code.upper(),))
@@ -1406,7 +1617,16 @@ async def get_room_info(room_code: str):
 
 
 @app.get("/chat/{room_code}")
-async def get_messages(room_code: str):
+async def get_messages(
+    room_code: str,
+    authorization: str = Header(default=""),
+    x_user_email: str = Header(default=""),
+):
+    user_email = x_user_email.lower().strip()
+    auth_token = authorization.removeprefix("Bearer ").strip()
+    if not authenticated_room_member(user_email, auth_token, room_code.upper()):
+        return {"success": False, "error": "Room access denied.", "messages": []}
+
     conn = connect_db()
     cur = conn.cursor()
     cur.execute("SELECT messages FROM rooms WHERE code = ? AND active = 1", (room_code.upper(),))

@@ -76,13 +76,14 @@
         return `${safe}-${Date.now()}@guest.local`;
     }
 
-    function makeUser(name, email, verified, auth_token = "") {
+    function makeUser(name, email, verified, auth_token = "", profile = {}) {
         return {
             id: `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             name,
             email: email || guestEmail(name),
             verified: !!verified,
-            auth_token: auth_token || ""
+            auth_token: auth_token || "",
+            profile: profile && typeof profile === "object" ? profile : {}
         };
     }
 
@@ -149,6 +150,9 @@
             const data = await res.json();
             if (!data.success) return;
 
+            user.profile = data.profile || {};
+            saveUser(user);
+
             // Merge server stats with localStorage — take the higher value for each number field
             const localStats = readStatsForUser(user);
             const serverStats = cleanStats(data.stats || {});
@@ -170,6 +174,17 @@
         });
     }
 
+    function updateMatchSubjectOptions(profile) {
+        const select = $("match-subject");
+        if (!select) return;
+        const allowed = Array.isArray(profile?.subjects) ? profile.subjects.filter((subject) => SUBJECTS.includes(subject)) : [];
+        const selected = allowed.includes(select.value) ? select.value : "";
+        select.innerHTML = '<option value="">Select subject...</option>' +
+            allowed.map((subject) => `<option value="${subject}">${subject}</option>`).join("");
+        select.value = selected;
+        select.disabled = allowed.length === 0;
+    }
+
     async function postJson(url, body) {
         const res = await fetch(url, {
             method: "POST",
@@ -182,8 +197,6 @@
     function buildStudyUrl(roomCode, user) {
         const params = new URLSearchParams({
             room: roomCode,
-            name: user.name,
-            email: user.email,
             subject: user.subject || "Private Study"
         });
         return `/study?${params.toString()}`;
@@ -428,16 +441,78 @@
         let currentUser = getUser();
         let isMatching = false;
         let matchingInterval = null;
+        const subjectOptions = $("profile-subject-options");
+        const understandingRows = $("understanding-levels");
+        let profileUnderstanding = {};
+
+        if (subjectOptions) {
+            subjectOptions.innerHTML = SUBJECTS.map((subject) =>
+                `<label class="subject-option"><input type="checkbox" value="${subject}"> <span>${subject}</span></label>`
+            ).join("");
+            subjectOptions.querySelectorAll("input[type=checkbox]").forEach((checkbox) => {
+                checkbox.addEventListener("change", renderUnderstandingRows);
+            });
+        }
+
+        function renderUnderstandingRows() {
+            if (!understandingRows || !subjectOptions) return;
+            understandingRows.innerHTML = "";
+            const selected = [...subjectOptions.querySelectorAll("input:checked")].map((input) => input.value);
+            selected.forEach((subject) => {
+                const label = document.createElement("label");
+                label.className = "profile-level-row";
+                const name = document.createElement("span");
+                name.textContent = subject;
+                const select = document.createElement("select");
+                select.className = "input";
+                select.setAttribute("aria-label", `${subject} understanding level`);
+                ["beginner", "intermediate", "advanced"].forEach((level) => {
+                    const option = document.createElement("option");
+                    option.value = level;
+                    option.textContent = level.charAt(0).toUpperCase() + level.slice(1);
+                    select.appendChild(option);
+                });
+                select.value = profileUnderstanding[subject] || "beginner";
+                select.addEventListener("change", () => { profileUnderstanding[subject] = select.value; });
+                label.append(name, select);
+                understandingRows.appendChild(label);
+            });
+        }
+
+        function populateProfileForm(profile = {}) {
+            $("education-category").value = profile.education_category || "";
+            $("academic-level").value = profile.academic_level || "";
+            $("course-or-exam").value = profile.course_or_exam || "";
+            $("preferred-language").value = profile.preferred_language || "English";
+            $("learning-goals").value = profile.learning_goals || "";
+            profileUnderstanding = { ...(profile.understanding_levels || {}) };
+            const selected = new Set(profile.subjects || []);
+            subjectOptions?.querySelectorAll("input[type=checkbox]").forEach((checkbox) => {
+                checkbox.checked = selected.has(checkbox.value);
+            });
+            renderUnderstandingRows();
+        }
 
         function updateUserUi() {
             const signedIn = !!currentUser;
 
             $("signin-btn").classList.toggle("hidden", signedIn);
             $("user-profile").classList.toggle("hidden", !signedIn);
+            updateMatchSubjectOptions(currentUser?.profile);
             renderHomeDashboard(currentUser);
             renderNotesHistory(currentUser);
 
-            if (!signedIn) return;
+            const onboarding = $("onboarding-panel");
+            if (!signedIn) {
+                onboarding?.classList.add("hidden");
+                return;
+            }
+
+            const editing = onboarding?.dataset.editing === "true";
+            const complete = !!currentUser.profile?.complete;
+            onboarding?.classList.toggle("hidden", complete && !editing);
+            $("profile-cancel-btn")?.classList.toggle("hidden", !complete || !editing);
+            if (!complete && !editing) populateProfileForm(currentUser.profile);
 
             $("username-display").textContent = currentUser.name;
             $("user-avatar").textContent = currentUser.name.charAt(0).toUpperCase();
@@ -454,6 +529,54 @@
                 else $("auth-email")?.focus();
             }, 50);
         }
+
+        $("profile-edit-btn")?.addEventListener("click", () => {
+            const panel = $("onboarding-panel");
+            panel.dataset.editing = "true";
+            populateProfileForm(currentUser?.profile || {});
+            panel.classList.remove("hidden");
+            panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        });
+        $("profile-cancel-btn")?.addEventListener("click", () => {
+            const panel = $("onboarding-panel");
+            panel.dataset.editing = "false";
+            panel.classList.add("hidden");
+        });
+        $("profile-save-btn")?.addEventListener("click", async () => {
+            if (!currentUser?.auth_token) return showAuth("login");
+            const subjects = [...subjectOptions.querySelectorAll("input:checked")].map((input) => input.value);
+            const error = $("profile-save-error");
+            error.textContent = "";
+            const profile = {
+                education_category: $("education-category").value,
+                academic_level: $("academic-level").value.trim(),
+                course_or_exam: $("course-or-exam").value.trim(),
+                subjects,
+                understanding_levels: Object.fromEntries(subjects.map((subject) => [subject, profileUnderstanding[subject] || "beginner"])),
+                preferred_language: $("preferred-language").value,
+                learning_goals: $("learning-goals").value.trim()
+            };
+            const button = $("profile-save-btn");
+            button.disabled = true;
+            button.textContent = "Saving...";
+            try {
+                const result = await postJson("/auth/save-profile", {
+                    email: currentUser.email,
+                    auth_token: currentUser.auth_token,
+                    profile
+                });
+                if (!result.success) throw new Error(result.error || "Could not save your profile.");
+                currentUser.profile = result.profile;
+                saveUser(currentUser);
+                $("onboarding-panel").dataset.editing = "false";
+                updateUserUi();
+            } catch (err) {
+                error.textContent = err.message || "Could not save your profile.";
+            } finally {
+                button.disabled = false;
+                button.textContent = "Save profile";
+            }
+        });
 
         function closeAuth() {
             $("auth-modal").classList.remove("active");
@@ -557,7 +680,7 @@
         }
 
         async function _finishAuth(result) {
-            currentUser = makeUser(result.user.name, result.user.email, result.user.verified, result.user.auth_token);
+            currentUser = makeUser(result.user.name, result.user.email, result.user.verified, result.user.auth_token, result.user.profile);
             saveUser(currentUser);
             if (result.stats) {
                 const local  = readStatsForUser(currentUser);
@@ -581,11 +704,19 @@
             matchingInterval = null;
             $("match-btn").classList.remove("hidden");
             $("matching-status").classList.add("hidden");
+            $("flexible-match-prompt")?.classList.add("hidden");
         }
 
         async function startMatching() {
             if (!currentUser) {
                 showAuth();
+                return;
+            }
+            if (!currentUser.profile?.complete) {
+                const panel = $("onboarding-panel");
+                panel.classList.remove("hidden");
+                panel.scrollIntoView({ behavior: "smooth", block: "start" });
+                $("profile-save-error").textContent = "Complete your study profile before finding a study room.";
                 return;
             }
 
@@ -607,6 +738,7 @@
                     const data = await postJson("/match/join-queue", {
                         user_name: currentUser.name,
                         user_email: currentUser.email,
+                        auth_token: currentUser.auth_token,
                         subject
                     });
 
@@ -618,20 +750,6 @@
                     if (data.matched) {
                         stopMatchingUi();
 
-                        // FIX: notify user if matched into a different subject room
-                        if (data.cross_subject) {
-                            const partnerSubject = data.partner_subject || "a different subject";
-                            const go = confirm(
-                                `No ${subject} partners found right now.\n\n` +
-                                `We found a partner studying "${partnerSubject}" instead.\n\n` +
-                                `Join their study room?`
-                            );
-                            if (!go) {
-                                await postJson("/match/leave-queue", { user_email: currentUser.email });
-                                return;
-                            }
-                        }
-
                         window.location.href = buildStudyUrl(data.room_code, {
                             ...currentUser,
                             subject: data.subject || subject
@@ -639,6 +757,8 @@
                         return;
                     }
 
+                    const consentPrompt = $("flexible-match-prompt");
+                    consentPrompt?.classList.toggle("hidden", !data.needs_flexible_consent);
                     $("matching-message").textContent = data.message || "Still searching...";
                     updateQueueCount();
                 } catch {
@@ -650,10 +770,33 @@
             matchingInterval = setInterval(tryMatch, 4000);
         }
 
+        async function chooseFlexibleMatch(consent) {
+            if (!currentUser?.auth_token) return;
+            const prompt = $("flexible-match-prompt");
+            const buttons = prompt?.querySelectorAll("button") || [];
+            buttons.forEach((button) => { button.disabled = true; });
+            try {
+                const result = await postJson("/match/flexible-consent", {
+                    user_email: currentUser.email,
+                    auth_token: currentUser.auth_token,
+                    consent
+                });
+                if (!result.success) throw new Error(result.error || "Could not save your choice.");
+                prompt?.classList.add("hidden");
+                $("matching-message").textContent = consent
+                    ? "You agreed to study across understanding levels. Checking whether the others agree..."
+                    : "You chose to keep waiting for students at your understanding level.";
+            } catch (error) {
+                $("matching-message").textContent = error.message || "Could not save your choice.";
+            } finally {
+                buttons.forEach((button) => { button.disabled = false; });
+            }
+        }
+
         async function cancelMatching() {
             if (currentUser) {
                 try {
-                    await postJson("/match/leave-queue", { user_email: currentUser.email });
+                    await postJson("/match/leave-queue", { user_email: currentUser.email, auth_token: currentUser.auth_token });
                 } catch {
                     // Ignore cancellation errors.
                 }
@@ -672,6 +815,7 @@
             const data = await postJson("/room/create", {
                 user_name: currentUser.name,
                 user_email: currentUser.email,
+                auth_token: currentUser.auth_token,
                 subject: "Private Study"
             });
 
@@ -701,6 +845,7 @@
                 room_code: code,
                 user_name: currentUser.name,
                 user_email: currentUser.email,
+                auth_token: currentUser.auth_token,
                 subject: "Private Study"
             });
 
@@ -751,6 +896,8 @@
         });
 
         $("match-btn").addEventListener("click", startMatching);
+        $("flexible-match-yes")?.addEventListener("click", () => chooseFlexibleMatch(true));
+        $("flexible-match-no")?.addEventListener("click", () => chooseFlexibleMatch(false));
         $("cancel-match-btn").addEventListener("click", cancelMatching);
         $("create-room-btn").addEventListener("click", createRoom);
         $("join-room-btn").addEventListener("click", joinRoom);
@@ -760,6 +907,9 @@
         });
 
         updateUserUi();
+        if (currentUser?.auth_token) {
+            restoreFromServer(currentUser).then(updateUserUi);
+        }
         updateQueueCount();
         setInterval(() => {
             const user = getUser();
@@ -851,7 +1001,7 @@
                 }
 
                 // Success — save user and restore from server
-                const user = makeUser(result.user.name, result.user.email, result.user.verified, result.user.auth_token);
+                const user = makeUser(result.user.name, result.user.email, result.user.verified, result.user.auth_token, result.user.profile);
                 saveUser(user);
                 await restoreFromServer(user);
 
@@ -908,8 +1058,9 @@
         const savedUser = getUser() || {};
 
         const roomCode = (params.get("room") || "").toUpperCase();
-        const userName = params.get("name") || savedUser.name;
-        const userEmail = params.get("email") || savedUser.email;
+        const userName = savedUser.name;
+        const userEmail = savedUser.email;
+        const authToken = savedUser.auth_token;
         const userSubject = params.get("subject") || savedUser.subject || "Other";
 
         if (!roomCode) {
@@ -917,7 +1068,7 @@
             return;
         }
 
-        if (!userName || !userEmail) {
+        if (!userName || !userEmail || !authToken) {
             window.location.replace(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
             return;
         }
@@ -1995,7 +2146,12 @@
 
         async function loadHistory() {
             try {
-                const res = await fetch(`/chat/${roomCode}`);
+                const res = await fetch("/chat/" + encodeURIComponent(roomCode), {
+                    headers: {
+                        Authorization: "Bearer " + authToken,
+                        "X-User-Email": userEmail
+                    }
+                });
                 const data = await res.json();
 
                 $("chat-messages").innerHTML = "";
@@ -2040,7 +2196,14 @@
                 socket.emit("join_room_signal", {
                     room_code: roomCode,
                     user_name: userName,
-                    user_email: userEmail
+                    user_email: userEmail,
+                    auth_token: authToken
+                }, (accepted) => {
+                    if (accepted) return;
+                    $("connection-status").textContent = "Access denied";
+                    addChatMessage("system", "This account is not a member of that room.");
+                    socket.disconnect();
+                    window.location.replace("/");
                 });
             });
 

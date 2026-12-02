@@ -3,11 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="StudyBuddy — collaborative video vibe rooms for students. Match with peers, share notes, and get AI-powered study help.">
-    <title>StudyBuddy — Lock In & Cook 🧠⚡</title>
+    <meta name="description" content="Find your study party, learn together, and build momentum with StudyBuddy.">
+    <title>StudyBuddy — Study together, grow together</title>
     <script>
         (function() {
-            const theme = localStorage.getItem('theme') || 'light';
+            const theme = localStorage.getItem('theme') || 'dark';
             document.documentElement.setAttribute('data-theme', theme);
         })();
     </script>
@@ -15,6 +15,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/studybuddy-world.css">
 </head>
 <!-- FIX: data-page stays on body so app.js (document.body.dataset.page) detects it correctly -->
 <body class="bg-grid" data-page="home">
@@ -24,7 +25,7 @@
             <div class="brand-mark" style="background: var(--gradient-accent)">SB</div>
             <div>
                 <h1 class="brand-title">StudyBuddy</h1>
-                <p class="brand-subtitle">2-3 person video hangout to escape brainrot</p>
+                    <p class="brand-subtitle">Your shared world for learning</p>
             </div>
         </div>
         <button id="theme-toggle-btn" class="btn btn-ghost icon" style="font-size: 16px; margin-right: 8px;" aria-label="Toggle Theme">☀️</button>
@@ -41,13 +42,36 @@
 
     <main class="page">
 
+        <section class="world-banner" aria-labelledby="world-title">
+            <div class="world-copy">
+                <span class="world-eyebrow"><span class="online-dot"></span> YOUR NEXT ADVENTURE STARTS HERE</span>
+                <h2 id="world-title">Big goals.<br><span>Better together.</span></h2>
+                <p>Find your study party, share what you know, and make progress one session at a time.</p>
+                <a class="world-cta" href="#find-your-room">Explore study rooms <span aria-hidden="true">→</span></a>
+            </div>
+            <div class="world-art" aria-hidden="true">
+                <div class="world-moon"></div>
+                <div class="world-mountain mountain-back"></div>
+                <div class="world-mountain mountain-front"></div>
+                <div class="world-pine pine-one"><i></i><b></b><em></em></div>
+                <div class="world-pine pine-two"><i></i><b></b><em></em></div>
+                <div class="world-campfire"><i></i><b></b><em></em></div>
+                <div class="world-platform"></div>
+                <span class="world-star star-one">✦</span><span class="world-star star-two">✧</span>
+            </div>
+        </section>
+
         <section id="home-dashboard" class="dashboard-panel hidden" aria-label="Study dashboard">
             <div class="dashboard-head">
                 <div>
-                    <h2 class="dashboard-title">Your Study Era ⚡</h2>
-                    <p class="dashboard-copy">Check your focus aura, completed grinding, streaks, and loyalty score. No cap, you're cooking.</p>
+                    <span class="section-kicker">PLAYER CAMP</span>
+                    <h2 class="dashboard-title">Welcome back, adventurer</h2>
+                    <p class="dashboard-copy">Your progress is saved here. Ready to pick up where you left off?</p>
                 </div>
-                <span class="streak-pill" data-stat="streakLabel">0 day streak</span>
+                <div class="dashboard-actions">
+                    <span class="streak-pill" data-stat="streakLabel">0 day streak</span>
+                    <button id="profile-edit-btn" class="btn btn-ghost" type="button">Edit profile</button>
+                </div>
             </div>
 
             <!-- Gamified XP Progress Card -->
@@ -55,7 +79,7 @@
                 <div class="xp-card-header">
                     <div class="level-info">
                         <span class="level-badge" id="lvl-badge-val">Lvl 1</span>
-                        <span class="level-name" id="lvl-name-val">Study Novice</span>
+                        <span class="level-name" id="lvl-name-val">New adventurer</span>
                     </div>
                     <span class="xp-text" id="xp-text-val">0 / 100 XP</span>
                 </div>
@@ -67,62 +91,122 @@
             <div class="stats-grid">
                 <div class="stat-card">
                     <strong data-stat="focusHours">0.00</strong>
-                    <span>Aura Hours 🧘‍♂️</span>
+                    <span>Focus hours</span>
                 </div>
                 <div class="stat-card">
                     <strong data-stat="completedHours">0.00</strong>
-                    <span>Locked In Hours 🔒</span>
+                    <span>Completed hours</span>
                 </div>
                 <div class="stat-card days">
                     <strong data-stat="studyDays">0</strong>
-                    <span>Streak Days 🔥</span>
+                    <span>Study streak</span>
                 </div>
                 <div class="stat-card points">
                     <strong data-stat="loyaltyPoints">0</strong>
-                    <span>Aura Points ✨</span>
+                    <span>XP earned</span>
                 </div>
+            </div>
+        </section>
+
+        <section id="onboarding-panel" class="onboarding-panel hidden" aria-labelledby="onboarding-title">
+            <div class="onboarding-heading">
+                <span class="section-kicker">SET UP YOUR CHARACTER</span>
+                <h2 id="onboarding-title">Tell us what you’re learning</h2>
+                <p>We’ll use this to find more relevant study rooms. You can update it any time.</p>
+            </div>
+            <div class="profile-grid">
+                <label class="profile-field">Education category
+                    <select id="education-category" class="input">
+                        <option value="">Choose a category</option>
+                        <option value="school">School</option>
+                        <option value="undergraduate">Undergraduate</option>
+                        <option value="postgraduate">Postgraduate</option>
+                        <option value="competitive_exam">Competitive exam preparation</option>
+                        <option value="independent">Independent learner</option>
+                    </select>
+                </label>
+                <label class="profile-field">Academic level
+                    <input id="academic-level" class="input" type="text" maxlength="80" placeholder="e.g. Grade 12, Year 2, Exam aspirant">
+                </label>
+                <label class="profile-field">Course or examination <span>(optional)</span>
+                    <input id="course-or-exam" class="input" type="text" maxlength="120" placeholder="e.g. Computer Science, JEE">
+                </label>
+                <label class="profile-field">Preferred language
+                    <select id="preferred-language" class="input">
+                        <option>English</option><option>Hindi</option><option>Kannada</option>
+                        <option>Tamil</option><option>Telugu</option><option>Other</option>
+                    </select>
+                </label>
+            </div>
+            <fieldset class="profile-subjects">
+                <legend>Subjects you’re interested in</legend>
+                <div id="profile-subject-options" class="subjects-grid"></div>
+            </fieldset>
+            <div id="understanding-levels" class="understanding-grid"></div>
+            <label class="profile-field profile-goals">Learning goals <span>(optional)</span>
+                <textarea id="learning-goals" class="input" rows="3" maxlength="500" placeholder="What would you like to get better at?"></textarea>
+            </label>
+            <p id="profile-save-error" class="profile-save-error" role="status"></p>
+            <div class="profile-form-actions">
+                <button id="profile-save-btn" class="btn btn-primary" type="button">Save profile</button>
+                <button id="profile-cancel-btn" class="btn btn-ghost hidden" type="button">Cancel</button>
             </div>
         </section>
 
         <section class="notes-history-panel" aria-label="Notes history">
             <div class="notes-history-head">
                 <div>
-                    <h2 class="notes-history-title">Shared Brain Cells (Notes) 📝</h2>
-                    <p class="notes-history-copy">Shared notes from your study sessions appear here so you don't forget the lore.</p>
+                    <span class="section-kicker">YOUR INVENTORY</span>
+                    <h2 class="notes-history-title">Study notes</h2>
+                    <p class="notes-history-copy">Keep the ideas you collect along the way close at hand.</p>
                 </div>
                 <span id="notes-history-count" class="notes-count">0 notes</span>
             </div>
             <div id="notes-history-list" class="notes-history-list">
-                <div class="notes-empty">No notes yet. Share notes in a study room and they'll show up here. Vibe check: empty.</div>
+                <div class="notes-empty">Your notes will appear here after you save them in a study room.</div>
             </div>
         </section>
 
-        <section class="hero-grid">
-            <div class="panel">
-                <h2 class="panel-title">Find Your Study Tribe 🫂</h2>
-                <p class="panel-copy">Match with others grinding the same subject and start a focused video vibe session.</p>
+        <section id="find-your-room" class="study-doors">
+            <div class="section-intro">
+                <div><span class="section-kicker">CHOOSE YOUR PATH</span><h2>Where will you learn today?</h2></div>
+                <p>Study solo with a private room or find learners exploring the same subject.</p>
+            </div>
+            <div class="hero-grid">
+            <div class="panel study-door match-door">
+                <div class="door-icon" aria-hidden="true">✦</div>
+                <span class="door-tag">FIND YOUR PARTY</span>
+                <h2 class="panel-title">Meet your study buddies</h2>
+                <p class="panel-copy">Choose a subject and we’ll look for a small group studying the same thing.</p>
                 <div class="field-stack">
                     <select id="match-subject" class="input" data-subject-select aria-label="Select subject">
                         <option value="" disabled selected>Select a subject...</option>
                     </select>
-                    <button id="match-btn" class="btn btn-green" style="background: var(--gradient-green)">Find a Study Bestie</button>
+                    <button id="match-btn" class="btn btn-green">Find a study room</button>
                     <div id="matching-status" class="status hidden">
                         <span id="matching-message">Looking for study partners...</span>
+                        <div id="flexible-match-prompt" class="flexible-match-prompt hidden" role="group" aria-label="Flexible understanding level consent">
+                            <button id="flexible-match-yes" class="btn btn-green" type="button">Yes, study together</button>
+                            <button id="flexible-match-no" class="btn btn-ghost" type="button">No, keep waiting</button>
+                        </div>
                         <button id="cancel-match-btn" class="btn btn-ghost">Cancel</button>
                     </div>
                 </div>
-                <p class="queue-note"><span id="queue-count">0</span> besties waiting on the queue</p>
+                <p class="queue-note"><span id="queue-count">0</span> learners currently exploring</p>
             </div>
 
-            <div class="panel">
-                <h2 class="panel-title">Private Vibe Room 🔒</h2>
-                <p class="panel-copy">Host a private study session or join with a room code.</p>
-                <button id="create-room-btn" class="btn btn-primary" style="background: var(--gradient-accent)">Create Private Room</button>
-                <div class="divider">OR</div>
+            <div class="panel study-door private-door">
+                <div class="door-icon" aria-hidden="true">▣</div>
+                <span class="door-tag">YOUR OWN CAMP</span>
+                <h2 class="panel-title">Start a private room</h2>
+                <p class="panel-copy">Invite your friends with a room code and study at your own pace.</p>
+                <button id="create-room-btn" class="btn btn-primary">Create a room</button>
+                <div class="divider">JOIN WITH A CODE</div>
                 <div class="join-row">
                     <input id="join-code-input" class="input" type="text" placeholder="ROOM CODE" maxlength="6" aria-label="Room code" style="font-family: var(--font-mono); font-size: 15px; font-weight: 500; letter-spacing: 0.15em; text-transform: uppercase;">
-                    <button id="join-room-btn" class="btn btn-green" style="background: var(--gradient-green)">Join Room</button>
+                    <button id="join-room-btn" class="btn btn-green">Join room</button>
                 </div>
+            </div>
             </div>
         </section>
 
