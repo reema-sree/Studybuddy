@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import {
   BookOpen, CalendarDays, ChevronRight, Compass, Flame, Gamepad2,
-  Gem, GraduationCap, Hammer, Home, Leaf, MessageCircle, Plus,
-  Search, Settings, ShieldCheck, Sparkles, Swords, Users, Video,
-  Volume2, X,
+  Gem, Hammer, Home, MessageCircle, Plus, Settings, ShieldCheck,
+  Sparkles, Swords, Users, X,
 } from 'lucide-react'
 
 type Room = { title: string; subject: string; people: number; level: string; color: string; icon: string }
