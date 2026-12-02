@@ -13,3 +13,9 @@ venv/
 .env.local
 .env.production
 static/uploads/
+
+# New frontend build artifacts
+node_modules/
+frontend/node_modules/
+frontend/dist/
+backend/.venv/
